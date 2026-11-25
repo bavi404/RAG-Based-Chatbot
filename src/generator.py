@@ -1,6 +1,8 @@
 import openai
 import os
 
+from src.hierarchy import format_chunk_context
+
 openai.api_key = os.getenv("OPENAI_API_KEY")
 
 def generate_response(retrieved_chunks, weights, query, show_sources=True):
@@ -24,12 +26,14 @@ def generate_response(retrieved_chunks, weights, query, show_sources=True):
         
         context_parts.append(
             f"[{importance} CONTEXT - Relevance: {weight:.2%}]\n"
-            f"Section: {chunk['section']}\n"
-            f"Content: {chunk['text']}\n"
+            f"{format_chunk_context(chunk)}\n"
         )
-        
+
+        section_label = chunk['section']
+        if chunk.get('subsection') and chunk['subsection'] != chunk['section']:
+            section_label = f"{chunk['section']} / {chunk['subsection']}"
         section_info.append({
-            'section': chunk['section'],
+            'section': section_label,
             'relevance': weight,
             'rank': i + 1
         })
@@ -41,7 +45,8 @@ You are an expert research assistant analyzing a scientific paper. Use ONLY the 
 
 IMPORTANT INSTRUCTIONS:
 - Pay MORE attention to PRIMARY context (highest relevance) than SECONDARY or SUPPORTING context
-- Cite the section names when providing information (e.g., "According to the Methods section...")
+- Cite the section, and the subsection when one is given (e.g., "According to the Methods section...")
+- The matched excerpt is the retrieved chunk. Use the surrounding context when the excerpt alone is incomplete. Do not treat surrounding context from a different section as part of this excerpt.
 - Synthesize information across sections when relevant
 - If the answer requires information from multiple sections, integrate them coherently
 - Provide specific, factual answers based on the paper's content

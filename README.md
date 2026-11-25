@@ -95,7 +95,7 @@ The app will open in your default browser at `http://localhost:8501`
 
 ## Evaluation
 
-The benchmark in `eval/` scores 48 questions against 50 section passages from 10 papers. It reports Precision@K, Recall@K, and MRR, plus faithfulness, citation checks, and a rubric for an LLM judge. The comparison is the original TF-IDF pipeline, semantic rank reweighting, hybrid dense-plus-BM25 retrieval, and a cross-encoder that reranks the top 30 rank-reweighted candidates.
+The benchmark in `eval/` scores 48 questions against 50 section passages from 10 papers. It reports Precision@K, Recall@K, and MRR, plus faithfulness, citation checks, and a rubric for an LLM judge. The comparison is the original TF-IDF pipeline, semantic rank reweighting, hybrid dense-plus-BM25 retrieval, a cross-encoder that reranks the top 30 rank-reweighted candidates, and hierarchical retrieval that matches a sentence but answers from the surrounding subsection.
 
 ```bash
 python -m eval.test_metrics

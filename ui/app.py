@@ -196,18 +196,28 @@ if uploaded_file:
                         st.markdown(f"""
                         **{importance} - Chunk #{i+1}**
                         - **Section**: {chunk['section']}
+                        - **Subsection**: {chunk.get('subsection') or chunk['section']}
                         - **Relevance Weight**: {weight:.2%}
                         - **Retrieval score**: {dist:.4f}
                         """)
                         
                         with st.container():
                             st.text_area(
-                                f"Content",
+                                "Matched excerpt",
                                 chunk['text'][:500] + "..." if len(chunk['text']) > 500 else chunk['text'],
                                 height=100,
                                 key=f"chunk_{i}",
                                 disabled=True
                             )
+                            context = chunk.get("context") or ""
+                            if context.strip() and context.strip() != chunk["text"].strip():
+                                st.text_area(
+                                    "Surrounding context",
+                                    context[:700] + "..." if len(context) > 700 else context,
+                                    height=120,
+                                    key=f"context_{i}",
+                                    disabled=True
+                                )
                         st.markdown("---")
 
 else:

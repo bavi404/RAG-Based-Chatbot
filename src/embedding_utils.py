@@ -2,11 +2,8 @@ import faiss
 import numpy as np
 import re
 from PyPDF2 import PdfReader
-try:
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-except ImportError:  # LangChain versions before the splitters package was extracted
-    from langchain.text_splitter import RecursiveCharacterTextSplitter
 from sentence_transformers import SentenceTransformer
+from src.hierarchy import CHUNK_OVERLAP, CHUNK_SIZE, build_hierarchy
 from src.ranking import apply_rank_based_weighting
 from src.retrieval import rank_candidates
 
@@ -81,28 +78,17 @@ def detect_sections(text):
     
     return sections
 
-def chunk_text_with_sections(text, chunk_size=500, chunk_overlap=100):
-    """Chunk text while preserving section information"""
-    sections = detect_sections(text)
-    chunked_data = []
-    
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size, 
+def chunk_text_with_sections(text, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP):
+    """Split a paper into small chunks that keep section and subsection parents.
+
+    The indexed text is the chunk. Each chunk also stores the surrounding
+    subsection, which is what the answer is generated from.
+    """
+    return build_hierarchy(
+        detect_sections(text),
+        chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
-        separators=["\n\n", "\n", ". ", " ", ""]
     )
-    
-    for section in sections:
-        section_chunks = splitter.split_text(section['content'])
-        for chunk in section_chunks:
-            if chunk.strip():  # Only add non-empty chunks
-                chunked_data.append({
-                    'text': chunk,
-                    'section': section['name'],
-                    'section_start': section['start_line']
-                })
-    
-    return chunked_data
 
 def embed_chunks(chunked_data):
     """Create semantic embeddings using sentence-transformers"""

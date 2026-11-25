@@ -34,6 +34,7 @@ from eval.metrics import (
     reciprocal_rank,
 )
 from eval.pipelines import SYSTEMS, HybridRetriever, SemanticRetriever, TfidfRetriever, to_chunks, weights_for
+from src.hierarchy import chunks_from_passages, collapse_parents
 from src.ranking import promote_same_paper
 from src.rerank import RERANK_POOL, CROSS_ENCODER_MODEL, rerank
 from eval.report import write_report
@@ -390,6 +391,8 @@ def run(answer_mode: str, judge_mode: str) -> dict:
         promote_same_paper(ranking, k=ANSWER_K) for ranking in semantic_rankings
     ]
     print(f"Reranking the top {RERANK_POOL} candidates with {CROSS_ENCODER_MODEL}...")
+    print("Indexing sentence chunks for hierarchical retrieval...")
+    hierarchical = HybridRetriever(SemanticRetriever(chunks_from_passages(PASSAGES)))
     rankings = {
         "tfidf": [tfidf.rank(question["question"]) for question in QUESTIONS],
         "semantic": semantic_rankings,
@@ -398,6 +401,10 @@ def run(answer_mode: str, judge_mode: str) -> dict:
         "cross_encoder": [
             rerank(question["question"], ranking, pool=RERANK_POOL)
             for question, ranking in zip(QUESTIONS, promoted_rankings)
+        ],
+        "hierarchical": [
+            collapse_parents(hierarchical.rank(question["question"]))
+            for question in QUESTIONS
         ],
     }
     by_system = {}
@@ -431,14 +438,17 @@ def run(answer_mode: str, judge_mode: str) -> dict:
     rank_rows = [row["weights"] for row in by_system["rank_reweighted"]]
     hybrid_rows = [row["weights"] for row in by_system["hybrid"]]
     cross_rows = [row["weights"] for row in by_system["cross_encoder"]]
+    hierarchical_rows = [row["weights"] for row in by_system["hierarchical"]]
     rank = np.mean(np.asarray(rank_rows, dtype=float), axis=0)
     hybrid_weights = np.mean(np.asarray(hybrid_rows, dtype=float), axis=0)
     cross_weights = np.mean(np.asarray(cross_rows, dtype=float), axis=0)
+    hierarchical_weights = np.mean(np.asarray(hierarchical_rows, dtype=float), axis=0)
     weight_preview = {
         "equal": [round(float(value), 4) for value in equal],
         "rank": [round(float(value), 4) for value in rank],
         "hybrid": [round(float(value), 4) for value in hybrid_weights],
         "cross_encoder": [round(float(value), 4) for value in cross_weights],
+        "hierarchical": [round(float(value), 4) for value in hierarchical_weights],
     }
     sentence_allocation = {
         "equal": allocate_sentences(equal, ANSWER_K),
@@ -510,6 +520,7 @@ def main() -> None:
     by_id = {system["id"]: system for system in results["systems"]}
     rank = by_id["rank_reweighted"]["summary"]["answerable"]
     cross = by_id["cross_encoder"]["summary"]["answerable"]
+    hierarchical = by_id["hierarchical"]["summary"]["answerable"]
     print(f"Wrote {report_path}")
     print(
         "Answerable Recall@5  rank-reweighted={rank:.3f}  cross-encoder={cross:.3f}".format(
@@ -519,6 +530,13 @@ def main() -> None:
     print(
         "Answerable MRR@5     rank-reweighted={rank:.3f}  cross-encoder={cross:.3f}".format(
             rank=rank["mrr@5"], cross=cross["mrr@5"]
+        )
+    )
+    print(
+        "Hierarchical Recall@5={rec:.3f}  MRR@5={mrr:.3f}  source faithfulness={src:.3f}".format(
+            rec=hierarchical["recall@5"],
+            mrr=hierarchical["mrr@5"],
+            src=hierarchical["source_support"],
         )
     )
 

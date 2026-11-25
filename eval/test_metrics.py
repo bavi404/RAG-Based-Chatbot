@@ -7,6 +7,13 @@ import unittest
 import numpy as np
 
 from eval.answerer import allocate_sentences, extractive_answer
+from src.hierarchy import (
+    chunks_from_passages,
+    collapse_parents,
+    format_chunk_context,
+    split_subsections,
+    surrounding_context,
+)
 from src.ranking import apply_rank_based_weighting, promote_same_paper
 from src.rerank import rerank_head
 from src.retrieval import BM25Index, fuse_rankings, reciprocal_rank_fusion, tokenize
@@ -209,6 +216,47 @@ class MetricTests(unittest.TestCase):
         top_ids = [chunk["passage_id"] for chunk, _ in fused[:5]]
         self.assertEqual(top_ids[0], "a1")
         self.assertIn("a2", top_ids)
+
+    def test_numbered_subsection_stays_separate_from_the_rest_of_the_section(self):
+        content = "\n".join([
+            "The model uses attention.",
+            "3.1 Training setup",
+            "Training takes 3.5 days on 8 GPUs.",
+            "3.2 Results",
+            "The ensemble reaches 3.57% top-5 error.",
+        ])
+        subsections = split_subsections("Methods", content)
+        self.assertEqual(
+            [item["name"] for item in subsections],
+            ["Methods", "3.1 Training setup", "3.2 Results"],
+        )
+        self.assertIn("3.5 days", subsections[1]["text"])
+        self.assertNotIn("3.57%", subsections[1]["text"])
+
+    def test_sentence_chunk_keeps_its_neighbor_and_collapses_to_the_parent(self):
+        passages = [{
+            "text": "The big model reaches 28.4 BLEU. Training takes 3.5 days. A second result is reported later.",
+            "section": "Results",
+            "passage_id": "paper_results",
+            "paper_id": "paper",
+            "title": "A Paper",
+        }]
+        chunks = chunks_from_passages(passages)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertEqual(chunks[0]["passage_id"], "paper_results")
+        self.assertIn("28.4 BLEU", chunks[0]["context"])
+        self.assertIn("3.5 days", chunks[0]["context"])
+        self.assertNotIn("second result", chunks[0]["context"])
+        window = surrounding_context("word " * 2000, "word " * 10, limit=100)
+        self.assertLessEqual(len(window), 100)
+        ranked = [(chunks[1], 0.9), (chunks[0], 0.8), (chunks[1], 0.1)]
+        collapsed = collapse_parents(ranked)
+        self.assertEqual(len(collapsed), 1)
+        self.assertEqual(collapsed[0][0]["text"], chunks[1]["context"])
+        rendered = format_chunk_context(chunks[0])
+        self.assertIn("Section: Results", rendered)
+        self.assertIn("Matched excerpt:", rendered)
+        self.assertIn("Surrounding context:", rendered)
 
     def test_cross_encoder_head_lifts_the_highest_score_and_keeps_the_tail(self):
         ranked = [({"passage_id": str(index)}, 1.0 - index) for index in range(5)]

@@ -14,7 +14,7 @@ The hybrid ranked lists were checked against `get_top_k_chunks` on all 48 questi
 
 ## Systems
 
-Five systems are scored. Hybrid is the retriever the app uses. The cross-encoder is the comparison against rank reweighting: it reranks the top 30 candidates from that same promoted dense list with `cross-encoder/ms-marco-MiniLM-L-6-v2`.
+Six systems are scored. Hybrid is the retriever the app uses. The cross-encoder is the comparison against rank reweighting: it reranks the top 30 candidates from that same promoted dense list with `cross-encoder/ms-marco-MiniLM-L-6-v2`. Hierarchical retrieval is separate: sentences are indexed, and the answer is read from the subsection around the matched sentence.
 
 | System | Retriever | Weights on the top 5 chunks |
 | --- | --- | --- |
@@ -23,6 +23,7 @@ Five systems are scored. Hybrid is the retriever the app uses. The cross-encoder
 | Rank-reweighted | Semantic index, then same-paper promotion on the dense scores | Score-aware rank decay, mean weights 40.8%, 25.0%, 16.2%, 10.8%, 7.1% |
 | Hybrid | Dense index with same-paper promotion, plus BM25, fused with reciprocal rank fusion | Score-aware rank decay, mean weights 34.3%, 24.9%, 18.1%, 13.1%, 9.5% |
 | Cross-encoder | Top 30 of the rank-reweighted list, rescored by the question-chunk cross-encoder | Score-aware rank decay on the cross-encoder scores, mean weights 74.6%, 17.8%, 5.1%, 1.6%, 0.9% |
+| Hierarchical | Sentences inside each section, collapsed back to the parent section | Score-aware rank decay, mean weights 35.0%, 25.1%, 18.0%, 12.8%, 9.1%. The reader sees the subsection, not only the sentence |
 
 BM25 is Okapi with k1=1.5 and b=0.75. Tokens keep hyphenated and dotted forms, so `GPT-3`, `28.4`, and `CIFAR-100` stay intact. Same-paper promotion runs on the dense scores first, using the same margin as the rank-reweighted system. Reciprocal rank fusion then scores a chunk as the sum of `1 / (60 + rank)` over that promoted dense list and the BM25 list. A chunk with no lexical overlap gets only its dense term. Rank weights are `exp(-0.3 * (rank - 1))` multiplied by the retrieval score, then normalized. Flat scores fall back to rank decay alone. The mean weights above are from this run. With a budget of 5, largest-remainder apportionment gives the equal system [1, 1, 1, 1, 1] sentences and the rank-reweighted system [2, 1, 1, 1, 0] sentences. At this budget the first chunk receives more sentences than under equal weights.
 
@@ -99,18 +100,18 @@ Run `python -m eval.run_eval --llm-judge` to replace the heuristic scores with `
 
 Averages over the answerable questions.
 
-| Metric | Original (TF-IDF, equal weights) | Semantic retrieval, equal weights | Semantic retrieval, rank reweighting | Hybrid (dense + BM25, RRF) | Cross-encoder rerank |
-| --- | --- | --- | --- | --- | --- |
-| Precision@1 | 0.750 | 0.850 | 0.850 | 0.825 | 0.925 |
-| Precision@3 | 0.417 | 0.417 | 0.417 | 0.433 | 0.433 |
-| Precision@5 | 0.270 | 0.260 | 0.275 | 0.280 | 0.285 |
-| Recall@1 | 0.608 | 0.671 | 0.671 | 0.646 | 0.758 |
-| Recall@3 | 0.904 | 0.917 | 0.917 | 0.942 | 0.942 |
-| Recall@5 | 0.967 | 0.942 | 0.979 | 0.992 | 1.000 |
-| MRR@5 | 0.863 | 0.921 | 0.915 | 0.908 | 0.963 |
-| MRR (full ranking) | 0.863 | 0.921 | 0.915 | 0.908 | 0.963 |
-| Hit rate@1 | 75.0% | 85.0% | 85.0% | 82.5% | 92.5% |
-| Hit rate@5 | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% |
+| Metric | Original (TF-IDF, equal weights) | Semantic retrieval, equal weights | Semantic retrieval, rank reweighting | Hybrid (dense + BM25, RRF) | Cross-encoder rerank | Hierarchical (chunk + subsection) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Precision@1 | 0.750 | 0.850 | 0.850 | 0.825 | 0.925 | 0.850 |
+| Precision@3 | 0.417 | 0.417 | 0.417 | 0.433 | 0.433 | 0.433 |
+| Precision@5 | 0.270 | 0.260 | 0.275 | 0.280 | 0.285 | 0.285 |
+| Recall@1 | 0.608 | 0.671 | 0.671 | 0.646 | 0.758 | 0.671 |
+| Recall@3 | 0.904 | 0.917 | 0.917 | 0.942 | 0.942 | 0.942 |
+| Recall@5 | 0.967 | 0.942 | 0.979 | 0.992 | 1.000 | 1.000 |
+| MRR@5 | 0.863 | 0.921 | 0.915 | 0.908 | 0.963 | 0.925 |
+| MRR (full ranking) | 0.863 | 0.921 | 0.915 | 0.908 | 0.963 | 0.925 |
+| Hit rate@1 | 75.0% | 85.0% | 85.0% | 82.5% | 92.5% | 85.0% |
+| Hit rate@5 | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% | 100.0% |
 
 Recall@5 and MRR@5 by question category, for rank reweighting and the cross-encoder that reranks its candidate pool. Paraphrase questions are the ones written to avoid the passage's distinctive tokens.
 
@@ -122,49 +123,49 @@ Recall@5 and MRR@5 by question category, for rank reweighting and the cross-enco
 | multi | 6 | 1.000 | 1.000 | 1.000 | 1.000 |
 | unanswerable | 8 | n/a | n/a | n/a | n/a |
 
-On this run, rank reweighting moves MRR@5 from 0.863 to 0.915 and Recall@5 from 0.967 to 0.979. Hybrid search reaches MRR@5 0.908 and Recall@5 0.992. The cross-encoder reranks the top 30 passages of the rank-reweighted list. It reaches Recall@5 1.000, MRR@5 0.963, and hit rate@1 92.5%, against 0.979, 0.915, and 85.0% for rank reweighting.
+On this run, rank reweighting moves MRR@5 from 0.863 to 0.915 and Recall@5 from 0.967 to 0.979. Hybrid search reaches MRR@5 0.908 and Recall@5 0.992. The cross-encoder reranks the top 30 passages of the rank-reweighted list. It reaches Recall@5 1.000, MRR@5 0.963, and hit rate@1 92.5%, against 0.979, 0.915, and 85.0% for rank reweighting. Hierarchical retrieval indexes sentences and answers from the surrounding subsection. Parent-section Recall@5 is 1.000 and MRR@5 is 0.925. Source faithfulness is 0.539, against 0.529 when the whole retrieved section is passed to the same reader.
 
 ## Answer and citation results
 
 Answerable questions. Key-fact recall is the direct check against the expected facts. Context faithfulness stays high when the reader only quotes retrieved text. The unsupported-answer rate then means most of those quotes are not from a gold passage. Citations are scored as section plus paper, so a Results section from the wrong paper does not count as a match.
 
-| Metric | Original (TF-IDF, equal weights) | Semantic retrieval, equal weights | Semantic retrieval, rank reweighting | Hybrid (dense + BM25, RRF) | Cross-encoder rerank |
-| --- | --- | --- | --- | --- | --- |
-| Gold weight mass in top 5 | 0.270 | 0.260 | 0.457 | 0.403 | 0.801 |
-| Context faithfulness | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| Source faithfulness | 0.388 | 0.402 | 0.558 | 0.529 | 0.833 |
-| Key-fact recall | 0.821 | 0.800 | 0.883 | 0.883 | 0.908 |
-| Citation precision | 0.281 | 0.298 | 0.375 | 0.348 | 0.688 |
-| Citation recall | 0.967 | 0.929 | 0.967 | 0.967 | 0.867 |
-| Lead-citation accuracy | 75.0% | 85.0% | 85.0% | 82.5% | 92.5% |
-| Unsupported-answer rate | 80.0% | 67.5% | 32.5% | 42.5% | 2.5% |
-| Citation-failure rate | 25.0% | 15.0% | 15.0% | 17.5% | 7.5% |
-| Abstention rate | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
-| Judge overall (1-5) | 4.255 | 4.240 | 4.425 | 4.400 | 4.625 |
-| Judge faithfulness (1-5) | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 |
-| Judge correctness (1-5) | 4.250 | 4.150 | 4.525 | 4.525 | 4.625 |
-| Judge citation (1-5) | 2.775 | 2.900 | 3.075 | 2.950 | 3.875 |
-| Judge completeness (1-5) | 4.250 | 4.150 | 4.525 | 4.525 | 4.625 |
-| Judge abstention (1-5) | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 |
+| Metric | Original (TF-IDF, equal weights) | Semantic retrieval, equal weights | Semantic retrieval, rank reweighting | Hybrid (dense + BM25, RRF) | Cross-encoder rerank | Hierarchical (chunk + subsection) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Gold weight mass in top 5 | 0.270 | 0.260 | 0.457 | 0.403 | 0.801 | 0.421 |
+| Context faithfulness | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Source faithfulness | 0.388 | 0.402 | 0.558 | 0.529 | 0.833 | 0.539 |
+| Key-fact recall | 0.821 | 0.800 | 0.883 | 0.883 | 0.908 | 0.871 |
+| Citation precision | 0.281 | 0.298 | 0.375 | 0.348 | 0.688 | 0.360 |
+| Citation recall | 0.967 | 0.929 | 0.967 | 0.967 | 0.867 | 0.988 |
+| Lead-citation accuracy | 75.0% | 85.0% | 85.0% | 82.5% | 92.5% | 85.0% |
+| Unsupported-answer rate | 80.0% | 67.5% | 32.5% | 42.5% | 2.5% | 32.5% |
+| Citation-failure rate | 25.0% | 15.0% | 15.0% | 17.5% | 7.5% | 15.0% |
+| Abstention rate | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% |
+| Judge overall (1-5) | 4.255 | 4.240 | 4.425 | 4.400 | 4.625 | 4.400 |
+| Judge faithfulness (1-5) | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 |
+| Judge correctness (1-5) | 4.250 | 4.150 | 4.525 | 4.525 | 4.625 | 4.450 |
+| Judge citation (1-5) | 2.775 | 2.900 | 3.075 | 2.950 | 3.875 | 3.100 |
+| Judge completeness (1-5) | 4.250 | 4.150 | 4.525 | 4.525 | 4.625 | 4.450 |
+| Judge abstention (1-5) | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 |
 
 Unanswerable questions. The correct behavior is abstention. The reader is shared, so an abstention difference is not by itself a retrieval improvement.
 
-| Metric | Original (TF-IDF, equal weights) | Semantic retrieval, equal weights | Semantic retrieval, rank reweighting | Hybrid (dense + BM25, RRF) | Cross-encoder rerank |
-| --- | --- | --- | --- | --- | --- |
-| Context faithfulness | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| Source faithfulness | 0.875 | 0.750 | 0.750 | 0.750 | 0.750 |
-| Citation precision | 0.875 | 0.750 | 0.750 | 0.750 | 0.750 |
-| Citation recall | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| Lead-citation accuracy | 87.5% | 75.0% | 75.0% | 75.0% | 75.0% |
-| Unsupported-answer rate | 12.5% | 25.0% | 25.0% | 25.0% | 25.0% |
-| Citation-failure rate | 12.5% | 25.0% | 25.0% | 25.0% | 25.0% |
-| Abstention rate | 87.5% | 75.0% | 75.0% | 75.0% | 75.0% |
-| Judge overall (1-5) | 4.650 | 4.300 | 4.300 | 4.300 | 4.300 |
-| Judge faithfulness (1-5) | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 |
-| Judge correctness (1-5) | 4.500 | 4.000 | 4.000 | 4.000 | 4.000 |
-| Judge citation (1-5) | 4.500 | 4.000 | 4.000 | 4.000 | 4.000 |
-| Judge completeness (1-5) | 4.500 | 4.000 | 4.000 | 4.000 | 4.000 |
-| Judge abstention (1-5) | 4.500 | 4.000 | 4.000 | 4.000 | 4.000 |
+| Metric | Original (TF-IDF, equal weights) | Semantic retrieval, equal weights | Semantic retrieval, rank reweighting | Hybrid (dense + BM25, RRF) | Cross-encoder rerank | Hierarchical (chunk + subsection) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Context faithfulness | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Source faithfulness | 0.875 | 0.750 | 0.750 | 0.750 | 0.750 | 0.875 |
+| Citation precision | 0.875 | 0.750 | 0.750 | 0.750 | 0.750 | 0.875 |
+| Citation recall | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Lead-citation accuracy | 87.5% | 75.0% | 75.0% | 75.0% | 75.0% | 87.5% |
+| Unsupported-answer rate | 12.5% | 25.0% | 25.0% | 25.0% | 25.0% | 12.5% |
+| Citation-failure rate | 12.5% | 25.0% | 25.0% | 25.0% | 25.0% | 12.5% |
+| Abstention rate | 87.5% | 75.0% | 75.0% | 75.0% | 75.0% | 87.5% |
+| Judge overall (1-5) | 4.650 | 4.300 | 4.300 | 4.300 | 4.300 | 4.650 |
+| Judge faithfulness (1-5) | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 |
+| Judge correctness (1-5) | 4.500 | 4.000 | 4.000 | 4.000 | 4.000 | 4.500 |
+| Judge citation (1-5) | 4.500 | 4.000 | 4.000 | 4.000 | 4.000 | 4.500 |
+| Judge completeness (1-5) | 4.500 | 4.000 | 4.000 | 4.000 | 4.000 | 4.500 |
+| Judge abstention (1-5) | 4.500 | 4.000 | 4.000 | 4.000 | 4.000 | 4.500 |
 
 ## Examples
 
@@ -309,7 +310,7 @@ First relevant rank: rank-reweighted 1, cross-encoder 2. Source faithfulness 0.8
 
 ## How to read the comparison
 
-Use the retrieval table to separate TF-IDF, dense search, same-paper promotion, and hybrid fusion. Semantic-equal does not promote. Rank-reweighted promotes on the dense scores. Hybrid starts from that promoted list and fuses it with BM25, so a gain that rank-reweighted does not share comes from the lexical list. The cross-encoder row uses the rank-reweighted order as its candidate pool, so a gain that appears only on that row comes from reranking, not from a different first stage. Use the answer table for the score-aware weights: gold weight mass and source faithfulness move when the same reader spends more of its sentence budget on the head of the list. The reader itself is shared, including the abstention rule, so an abstention gain on unanswerable questions is not a retrieval gain.
+Use the retrieval table to separate TF-IDF, dense search, same-paper promotion, and hybrid fusion. Semantic-equal does not promote. Rank-reweighted promotes on the dense scores. Hybrid starts from that promoted list and fuses it with BM25, so a gain that rank-reweighted does not share comes from the lexical list. The cross-encoder row uses the rank-reweighted order as its candidate pool, so a gain that appears only on that row comes from reranking, not from a different first stage. Hierarchical retrieval is scored on the parent section after duplicate sentences collapse, and its answers are drawn from the subsection around the match. Use the answer table for the score-aware weights: gold weight mass and source faithfulness move when the same reader spends more of its sentence budget on the head of the list. The reader itself is shared, including the abstention rule, so an abstention gain on unanswerable questions is not a retrieval gain.
 
 Rank reweighting can also drop a gold passage that the retriever placed at rank 5. When that happens, equal weights still quote it and rank weights do not. This run did not produce a case where the first gold passage sat at rank 5 or worse.
 
@@ -319,7 +320,7 @@ Rank reweighting can also drop a gold passage that the retriever placed at rank 
 - The default reader is extractive. It cannot synthesize two passages into a sentence that was not already written. It abstains when a named token is missing or appears only in a negation. LLM generation is implemented and off unless `--llm-answers` is set.
 - Faithfulness is content-word coverage at a pre-specified threshold of 0.5, not a trained entailment model. A short sentence can look supported because its words happen to occur in another passage.
 - The heuristic judge applies the rubric's anchors to those lexical rates. It is reproducible and it is not a substitute for the LLM judge or for a human rater.
-- The rank-decay constant 0.3, BM25 k1=1.5, BM25 b=0.75, and the RRF constant 60 are the constants in the app. The cross-encoder pool is 30 and the model is cross-encoder/ms-marco-MiniLM-L-6-v2. None of these was tuned on this dataset.
+- The rank-decay constant 0.3, BM25 k1=1.5, BM25 b=0.75, and the RRF constant 60 are the constants in the app. The cross-encoder pool is 30 and the model is cross-encoder/ms-marco-MiniLM-L-6-v2. Hierarchical context is capped at 1500 characters, and benchmark subsections are pairs of sentences because those passages have no headings. None of these was tuned on this dataset.
 - No similarity cutoff was swept to maximize abstention. Doing that on the reported questions would leak the test set into the decision rule.
 
 ## Reproduce

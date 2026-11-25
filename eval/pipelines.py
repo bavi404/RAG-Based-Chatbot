@@ -6,7 +6,8 @@ Rank-reweighted promotes nearby sections of the top dense hit and applies
 score-aware rank decay. Hybrid is the app path: that promoted dense list,
 fused with BM25 by reciprocal rank fusion. Cross-encoder reranking takes the
 top 30 of the rank-reweighted list and reorders them with a cross-encoder,
-so a difference from rank reweighting is the reranker.
+so a difference from rank reweighting is the reranker. Hierarchical indexes
+sentences, then answers from the subsection around the matched sentence.
 """
 
 from __future__ import annotations
@@ -46,6 +47,12 @@ SYSTEMS = (
         "id": "cross_encoder",
         "label": "Cross-encoder rerank",
         "retriever": "cross_encoder",
+        "weighting": "rank",
+    },
+    {
+        "id": "hierarchical",
+        "label": "Hierarchical (chunk + subsection)",
+        "retriever": "hierarchical",
         "weighting": "rank",
     },
 )

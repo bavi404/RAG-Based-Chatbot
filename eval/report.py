@@ -36,6 +36,7 @@ def _retrieval_reading(results: dict) -> str:
     rank = systems["rank_reweighted"]["summary"]["answerable"]
     hybrid = systems["hybrid"]["summary"]["answerable"]
     cross = systems["cross_encoder"]["summary"]["answerable"]
+    hierarchical = systems["hierarchical"]["summary"]["answerable"]
     return (
         f"On this run, rank reweighting moves MRR@5 from {_fmt(original['mrr@5'])} "
         f"to {_fmt(rank['mrr@5'])} and Recall@5 from {_fmt(original['recall@5'])} to "
@@ -45,7 +46,12 @@ def _retrieval_reading(results: dict) -> str:
         f"rank-reweighted list. It reaches Recall@5 {_fmt(cross['recall@5'])}, "
         f"MRR@5 {_fmt(cross['mrr@5'])}, and hit rate@1 {_pct(cross['hit_rate@1'])}, "
         f"against {_fmt(rank['recall@5'])}, {_fmt(rank['mrr@5'])}, and {_pct(rank['hit_rate@1'])} "
-        f"for rank reweighting."
+        f"for rank reweighting. "
+        f"Hierarchical retrieval indexes sentences and answers from the surrounding "
+        f"subsection. Parent-section Recall@5 is {_fmt(hierarchical['recall@5'])} and "
+        f"MRR@5 is {_fmt(hierarchical['mrr@5'])}. Source faithfulness is "
+        f"{_fmt(hierarchical['source_support'])}, against {_fmt(hybrid['source_support'])} "
+        f"when the whole retrieved section is passed to the same reader."
     )
 
 
@@ -100,6 +106,7 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
     rank_weights = ", ".join(f"{value:.1%}" for value in results["weights"]["rank"])
     hybrid_weights = ", ".join(f"{value:.1%}" for value in results["weights"]["hybrid"])
     cross_weights = ", ".join(f"{value:.1%}" for value in results["weights"]["cross_encoder"])
+    hierarchical_weights = ", ".join(f"{value:.1%}" for value in results["weights"]["hierarchical"])
     equal_weights = ", ".join(f"{value:.1%}" for value in results["weights"]["equal"])
     rank_counts = results["sentence_allocation"]["rank"]
     equal_counts = results["sentence_allocation"]["equal"]
@@ -205,10 +212,12 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         "",
         "## Systems",
         "",
-        "Five systems are scored. Hybrid is the retriever the app uses. "
+        "Six systems are scored. Hybrid is the retriever the app uses. "
         "The cross-encoder is the comparison against rank reweighting: it "
         f"reranks the top {results['rerank_pool']} candidates from that same "
-        f"promoted dense list with `{results['cross_encoder_model']}`.",
+        f"promoted dense list with `{results['cross_encoder_model']}`. "
+        "Hierarchical retrieval is separate: sentences are indexed, and the "
+        "answer is read from the subsection around the matched sentence.",
         "",
         "| System | Retriever | Weights on the top 5 chunks |",
         "| --- | --- | --- |",
@@ -217,6 +226,7 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         f"| Rank-reweighted | Semantic index, then same-paper promotion on the dense scores | Score-aware rank decay, mean weights {rank_weights} |",
         f"| Hybrid | Dense index with same-paper promotion, plus BM25, fused with reciprocal rank fusion | Score-aware rank decay, mean weights {hybrid_weights} |",
         f"| Cross-encoder | Top {results['rerank_pool']} of the rank-reweighted list, rescored by the question-chunk cross-encoder | Score-aware rank decay on the cross-encoder scores, mean weights {cross_weights} |",
+        f"| Hierarchical | Sentences inside each section, collapsed back to the parent section | Score-aware rank decay, mean weights {hierarchical_weights}. The reader sees the subsection, not only the sentence |",
         "",
         "BM25 is Okapi with k1=1.5 and b=0.75. Tokens keep hyphenated and "
         "dotted forms, so `GPT-3`, `28.4`, and `CIFAR-100` stay intact. "
@@ -329,7 +339,9 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         "does not share comes from the lexical list. The cross-encoder row "
         "uses the rank-reweighted order as its candidate pool, so a gain that "
         "appears only on that row comes from reranking, not from a different "
-        "first stage. Use the answer table for the "
+        "first stage. Hierarchical retrieval is scored on the parent section "
+        "after duplicate sentences collapse, and its answers are drawn from "
+        "the subsection around the match. Use the answer table for the "
         "score-aware weights: gold weight mass and source faithfulness move "
         "when the same reader spends more of its sentence budget on the head "
         "of the list. The reader itself is shared, including the abstention "
@@ -351,7 +363,7 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         "- The default reader is extractive. It cannot synthesize two passages into a sentence that was not already written. It abstains when a named token is missing or appears only in a negation. LLM generation is implemented and off unless `--llm-answers` is set.",
         "- Faithfulness is content-word coverage at a pre-specified threshold of 0.5, not a trained entailment model. A short sentence can look supported because its words happen to occur in another passage.",
         "- The heuristic judge applies the rubric's anchors to those lexical rates. It is reproducible and it is not a substitute for the LLM judge or for a human rater.",
-        "- The rank-decay constant 0.3, BM25 k1=1.5, BM25 b=0.75, and the RRF constant 60 are the constants in the app. The cross-encoder pool is 30 and the model is cross-encoder/ms-marco-MiniLM-L-6-v2. None of these was tuned on this dataset.",
+        "- The rank-decay constant 0.3, BM25 k1=1.5, BM25 b=0.75, and the RRF constant 60 are the constants in the app. The cross-encoder pool is 30 and the model is cross-encoder/ms-marco-MiniLM-L-6-v2. Hierarchical context is capped at 1500 characters, and benchmark subsections are pairs of sentences because those passages have no headings. None of these was tuned on this dataset.",
         "- No similarity cutoff was swept to maximize abstention. Doing that on the reported questions would leak the test set into the decision rule.",
         "",
         "## Reproduce",
