@@ -6,7 +6,8 @@ A sophisticated Retrieval-Augmented Generation (RAG) chatbot specifically design
 
 - **📑 Section-Level Semantic Querying**: Automatically detects and extracts scientific paper sections (Abstract, Introduction, Methods, Results, Discussion, Conclusion, etc.)
 - **🎯 Rank-Based Re-weighting**: Implements intelligent weighting of retrieved chunks based on relevance ranking, prioritizing the most pertinent information
-- **🧠 Advanced Semantic Embeddings**: Uses state-of-the-art sentence transformers (all-MiniLM-L6-v2) for superior semantic understanding
+- **🧠 Hybrid retrieval**: Combines sentence-transformer embeddings with BM25, then merges the two rankings with reciprocal rank fusion so both paraphrases and exact terms, names, and numbers can surface
+- **🧠 Advanced Semantic Embeddings**: Uses sentence transformers (all-MiniLM-L6-v2) for the dense half of that search
 - **🔍 Section Filtering**: Query specific sections of the paper or search across all sections
 - **📊 Source Attribution**: Displays which sections were used to generate answers with relevance scores
 - **🎨 Modern UI**: Clean, intuitive Streamlit interface with visualization of retrieval details
@@ -92,6 +93,17 @@ The app will open in your default browser at `http://localhost:8501`
 - What are the limitations mentioned by the authors?
 - What future work is suggested?
 
+## Evaluation
+
+The benchmark in `eval/` scores 48 questions against 50 section passages from 10 papers. It reports Precision@K, Recall@K, and MRR, plus faithfulness, citation checks, and a rubric for an LLM judge. The comparison is the original TF-IDF pipeline, semantic rank reweighting, and hybrid dense-plus-BM25 retrieval.
+
+```bash
+python -m eval.test_metrics
+python -m eval.run_eval
+```
+
+Results are written to `EVALUATION_REPORT.md`. Add `--llm-judge` or `--llm-answers` when `OPENAI_API_KEY` is set.
+
 ## 🧪 Technical Details
 
 ### Section Detection
@@ -103,15 +115,11 @@ Automatically recognizes common scientific paper sections:
 - Discussion, Conclusion
 - References, Bibliography, Acknowledgments, Appendix
 
-### Rank-Based Re-weighting Algorithm
-```python
-weights = exp(-0.3 * (rank - 1))
-normalized_weights = weights / sum(weights)
-```
-This exponential decay function ensures:
-- Top-ranked chunks receive significantly higher weight
-- Information quality degrades gracefully with rank
-- Total weight sums to 1 for balanced integration
+### Hybrid retrieval
+Dense search embeds the query and the chunks with all-MiniLM-L6-v2, then promotes nearby sections of the top hit's paper. BM25 scores the same chunks, keeping tokens such as `GPT-3` and `28.4` intact and also indexing the pieces of a hyphenated form. Reciprocal rank fusion adds `1 / (60 + rank)` from each list.
+
+### Rank-Based Re-weighting
+After fusion, chunk weights are `exp(-0.3 * (rank - 1))` multiplied by the fused score and normalized. Flat scores fall back to rank decay alone.
 
 ### Embedding Model
 - **Model**: all-MiniLM-L6-v2 (sentence-transformers)

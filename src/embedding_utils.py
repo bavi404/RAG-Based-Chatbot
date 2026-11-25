@@ -2,8 +2,13 @@ import faiss
 import numpy as np
 import re
 from PyPDF2 import PdfReader
-from langchain.text_splitter import RecursiveCharacterTextSplitter
+try:
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+except ImportError:  # LangChain versions before the splitters package was extracted
+    from langchain.text_splitter import RecursiveCharacterTextSplitter
 from sentence_transformers import SentenceTransformer
+from src.ranking import apply_rank_based_weighting
+from src.retrieval import rank_candidates
 
 # Initialize semantic embedding model
 embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
@@ -117,53 +122,63 @@ def embed_chunks(chunked_data):
     
     return index, embeddings
 
-def apply_rank_based_weighting(distances, k=5):
-    """
-    Apply rank-based re-weighting to retrieved chunks
-    Higher-ranked chunks get exponentially higher weights
-    """
-    ranks = np.arange(1, k + 1)
-    # Exponential decay: first chunk gets highest weight
-    weights = np.exp(-0.3 * (ranks - 1))
-    # Normalize weights to sum to 1
-    weights = weights / weights.sum()
-    return weights
+def _dense_ranked(query, chunked_data, index, section_filter=None):
+    """Full dense ranking over the section-filtered pool, best first.
 
-def get_top_k_chunks(query, chunked_data, index, k=5, section_filter=None):
+    Returns the candidate chunks in their original order and the ranked
+    (chunk, cosine) pairs. The two lists share chunk objects so BM25 and
+    dense fusion can match them by identity.
     """
-    Retrieve top-k chunks with rank-based weighting and optional section filtering
-    """
-    # Filter by section if specified
     if section_filter and section_filter != "All Sections":
         filtered_indices = [i for i, item in enumerate(chunked_data) if item['section'] == section_filter]
         if not filtered_indices:
-            return [], [], []
-        
-        # Create temporary index for filtered chunks
+            return [], []
         filtered_embeddings = np.array([index.reconstruct(i) for i in filtered_indices])
         temp_index = faiss.IndexFlatIP(filtered_embeddings.shape[1])
         temp_index.add(filtered_embeddings)
-        
         query_embedding = embedding_model.encode([query], convert_to_numpy=True).astype('float32')
         faiss.normalize_L2(query_embedding)
-        
-        distances, indices = temp_index.search(query_embedding, min(k, len(filtered_indices)))
-        
-        # Map back to original indices
-        original_indices = [filtered_indices[idx] for idx in indices[0]]
-        retrieved_chunks = [chunked_data[i] for i in original_indices]
-    else:
-        # Search all chunks
-        query_embedding = embedding_model.encode([query], convert_to_numpy=True).astype('float32')
-        faiss.normalize_L2(query_embedding)
-        
-        distances, indices = index.search(query_embedding, k)
-        retrieved_chunks = [chunked_data[i] for i in indices[0]]
-    
-    # Apply rank-based weighting
-    weights = apply_rank_based_weighting(distances[0], k=len(retrieved_chunks))
-    
-    return retrieved_chunks, weights, distances[0]
+        distances, indices = temp_index.search(query_embedding, len(filtered_indices))
+        candidates = [chunked_data[i] for i in filtered_indices]
+        ranked = [
+            (candidates[int(idx)], float(score))
+            for score, idx in zip(distances[0], indices[0])
+        ]
+        return candidates, ranked
+
+    query_embedding = embedding_model.encode([query], convert_to_numpy=True).astype('float32')
+    faiss.normalize_L2(query_embedding)
+    distances, indices = index.search(query_embedding, index.ntotal)
+    ranked = [
+        (chunked_data[int(idx)], float(score))
+        for score, idx in zip(distances[0], indices[0])
+    ]
+    return chunked_data, ranked
+
+
+def rank_chunks(query, chunked_data, index, k=5, section_filter=None):
+    """Hybrid ranking: dense retrieval, BM25, then reciprocal rank fusion."""
+    candidates, dense = _dense_ranked(query, chunked_data, index, section_filter)
+    if not dense:
+        return []
+    return rank_candidates(query, candidates, dense, k=k)
+
+
+def get_top_k_chunks(query, chunked_data, index, k=5, section_filter=None):
+    """
+    Retrieve top-k chunks with hybrid search and rank-based weighting.
+
+    Dense sentence-transformer hits and BM25 hits are fused with reciprocal
+    rank fusion. Same-paper sections near the fused cutoff are then promoted,
+    and the kept chunks are reweighted by score-aware rank decay.
+    """
+    ranked = rank_chunks(query, chunked_data, index, k=k, section_filter=section_filter)[:k]
+    if not ranked:
+        return [], [], []
+    retrieved_chunks = [chunk for chunk, _ in ranked]
+    scores = np.asarray([score for _, score in ranked], dtype=float)
+    weights = apply_rank_based_weighting(scores, k=len(retrieved_chunks))
+    return retrieved_chunks, weights, scores
 
 def get_available_sections(chunked_data):
     """Get list of unique sections in the document"""

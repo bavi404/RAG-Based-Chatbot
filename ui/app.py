@@ -54,7 +54,7 @@ st.markdown("""
 
 # Header
 st.markdown('<div class="main-header">🔬 Scientific Paper RAG Chatbot</div>', unsafe_allow_html=True)
-st.markdown('<div class="sub-header">Retrieval-Augmented Generation with Section-Level Semantic Querying & Rank-Based Re-weighting</div>', unsafe_allow_html=True)
+st.markdown('<div class="sub-header">Retrieval-Augmented Generation with hybrid search: semantic embeddings, BM25, and reciprocal rank fusion</div>', unsafe_allow_html=True)
 
 # Sidebar configuration
 with st.sidebar:
@@ -112,9 +112,9 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("""
     ### 🎯 Features
+    - **Hybrid retrieval**: Sentence embeddings plus BM25, fused with reciprocal rank fusion
     - **Section-aware retrieval**: Query specific paper sections
-    - **Semantic embeddings**: Advanced sentence transformers
-    - **Rank-based weighting**: Prioritize most relevant chunks
+    - **Rank-based weighting**: Prioritize the fused top chunks
     - **Factual accuracy**: GPT-4 with context-grounded responses
     """)
 
@@ -197,7 +197,7 @@ if uploaded_file:
                         **{importance} - Chunk #{i+1}**
                         - **Section**: {chunk['section']}
                         - **Relevance Weight**: {weight:.2%}
-                        - **Similarity Score**: {dist:.4f}
+                        - **Retrieval score**: {dist:.4f}
                         """)
                         
                         with st.container():
@@ -232,8 +232,8 @@ else:
         ### ✨ Key Features
         
         - **Section-Level Querying**: Filter by specific paper sections
-        - **Semantic Search**: Advanced sentence transformers for better understanding
-        - **Rank-Based Re-weighting**: Prioritizes most relevant chunks
+        - **Hybrid Search**: Semantic embeddings and BM25, combined with reciprocal rank fusion
+        - **Rank-Based Re-weighting**: Prioritizes the fused top chunks
         - **Source Attribution**: See which sections were used
         - **High Accuracy**: GPT-4 with grounded responses
         """)
