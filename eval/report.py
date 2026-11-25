@@ -35,15 +35,17 @@ def _retrieval_reading(results: dict) -> str:
     original = systems["original"]["summary"]["answerable"]
     rank = systems["rank_reweighted"]["summary"]["answerable"]
     hybrid = systems["hybrid"]["summary"]["answerable"]
+    cross = systems["cross_encoder"]["summary"]["answerable"]
     return (
         f"On this run, rank reweighting moves MRR@5 from {_fmt(original['mrr@5'])} "
         f"to {_fmt(rank['mrr@5'])} and Recall@5 from {_fmt(original['recall@5'])} to "
-        f"{_fmt(rank['recall@5'])}. Hybrid search then reaches MRR@5 {_fmt(hybrid['mrr@5'])}, "
-        f"Recall@5 {_fmt(hybrid['recall@5'])}, and hit rate@1 {_pct(hybrid['hit_rate@1'])} "
-        f"(rank-reweighted hit rate@1 is {_pct(rank['hit_rate@1'])}). "
-        f"Gold weight mass is {_fmt(systems['semantic_equal']['summary']['answerable']['gold_weight_mass'])} "
-        f"for semantic-equal, {_fmt(rank['gold_weight_mass'])} for rank reweighting, and "
-        f"{_fmt(hybrid['gold_weight_mass'])} for hybrid."
+        f"{_fmt(rank['recall@5'])}. Hybrid search reaches MRR@5 {_fmt(hybrid['mrr@5'])} "
+        f"and Recall@5 {_fmt(hybrid['recall@5'])}. "
+        f"The cross-encoder reranks the top {results['rerank_pool']} passages of the "
+        f"rank-reweighted list. It reaches Recall@5 {_fmt(cross['recall@5'])}, "
+        f"MRR@5 {_fmt(cross['mrr@5'])}, and hit rate@1 {_pct(cross['hit_rate@1'])}, "
+        f"against {_fmt(rank['recall@5'])}, {_fmt(rank['mrr@5'])}, and {_pct(rank['hit_rate@1'])} "
+        f"for rank reweighting."
     )
 
 
@@ -97,6 +99,7 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
     )
     rank_weights = ", ".join(f"{value:.1%}" for value in results["weights"]["rank"])
     hybrid_weights = ", ".join(f"{value:.1%}" for value in results["weights"]["hybrid"])
+    cross_weights = ", ".join(f"{value:.1%}" for value in results["weights"]["cross_encoder"])
     equal_weights = ", ".join(f"{value:.1%}" for value in results["weights"]["equal"])
     rank_counts = results["sentence_allocation"]["rank"]
     equal_counts = results["sentence_allocation"]["equal"]
@@ -147,29 +150,26 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
 
     category_order = ["lexical", "paraphrase", "numeric", "multi", "unanswerable"]
     category_lines = [
-        "| Category | n | Original Recall@5 | Rank-reweighted Recall@5 | Hybrid Recall@5 | Original MRR@5 | Rank-reweighted MRR@5 | Hybrid MRR@5 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Category | n | Rank-reweighted Recall@5 | Cross-encoder Recall@5 | Rank-reweighted MRR@5 | Cross-encoder MRR@5 |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     systems = _system_map(results)
     for category in category_order:
-        original = systems["original"]["summary"]["by_category"][category]
         current = systems["rank_reweighted"]["summary"]["by_category"][category]
-        hybrid = systems["hybrid"]["summary"]["by_category"][category]
+        cross = systems["cross_encoder"]["summary"]["by_category"][category]
         if category == "unanswerable":
             category_lines.append(
-                f"| {category} | {original['n']} | n/a | n/a | n/a | n/a | n/a | n/a |"
+                f"| {category} | {current['n']} | n/a | n/a | n/a | n/a |"
             )
         else:
             category_lines.append(
-                "| {cat} | {n} | {orec} | {crec} | {hrec} | {omrr} | {cmrr} | {hmrr} |".format(
+                "| {cat} | {n} | {crec} | {xrec} | {cmrr} | {xmrr} |".format(
                     cat=category,
-                    n=original["n"],
-                    orec=_fmt(original["recall@5"]),
+                    n=current["n"],
                     crec=_fmt(current["recall@5"]),
-                    hrec=_fmt(hybrid["recall@5"]),
-                    omrr=_fmt(original["mrr@5"]),
+                    xrec=_fmt(cross["recall@5"]),
                     cmrr=_fmt(current["mrr@5"]),
-                    hmrr=_fmt(hybrid["mrr@5"]),
+                    xmrr=_fmt(cross["mrr@5"]),
                 )
             )
 
@@ -205,9 +205,10 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         "",
         "## Systems",
         "",
-        "Four systems are scored. Hybrid is the retriever the app uses. "
-        "Rank-reweighted is the previous semantic pipeline, kept so a gain "
-        "from BM25 and fusion is not confused with a gain from embeddings.",
+        "Five systems are scored. Hybrid is the retriever the app uses. "
+        "The cross-encoder is the comparison against rank reweighting: it "
+        f"reranks the top {results['rerank_pool']} candidates from that same "
+        f"promoted dense list with `{results['cross_encoder_model']}`.",
         "",
         "| System | Retriever | Weights on the top 5 chunks |",
         "| --- | --- | --- |",
@@ -215,6 +216,7 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         "| Semantic, equal weights | all-MiniLM-L6-v2, FAISS inner product | Equal |",
         f"| Rank-reweighted | Semantic index, then same-paper promotion on the dense scores | Score-aware rank decay, mean weights {rank_weights} |",
         f"| Hybrid | Dense index with same-paper promotion, plus BM25, fused with reciprocal rank fusion | Score-aware rank decay, mean weights {hybrid_weights} |",
+        f"| Cross-encoder | Top {results['rerank_pool']} of the rank-reweighted list, rescored by the question-chunk cross-encoder | Score-aware rank decay on the cross-encoder scores, mean weights {cross_weights} |",
         "",
         "BM25 is Okapi with k1=1.5 and b=0.75. Tokens keep hyphenated and "
         "dotted forms, so `GPT-3`, `28.4`, and `CIFAR-100` stay intact. "
@@ -279,8 +281,9 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         "",
         _metric_table(results, "answerable", retrieval_columns),
         "",
-        "Recall@5 and MRR@5 by question category. Paraphrase questions are the "
-        "ones written to avoid the passage's distinctive tokens.",
+        "Recall@5 and MRR@5 by question category, for rank reweighting and the "
+        "cross-encoder that reranks its candidate pool. Paraphrase questions "
+        "are the ones written to avoid the passage's distinctive tokens.",
         "",
         "\n".join(category_lines),
         "",
@@ -314,6 +317,7 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
     sections.extend(_citation_examples(results, lookup))
     sections.extend(_hurt_examples(results, lookup))
     sections.extend(_hybrid_hurt_examples(results, lookup))
+    sections.extend(_rerank_examples(results, lookup))
 
     sections.extend([
         "## How to read the comparison",
@@ -322,7 +326,10 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         "promotion, and hybrid fusion. Semantic-equal does not promote. "
         "Rank-reweighted promotes on the dense scores. Hybrid starts from that "
         "promoted list and fuses it with BM25, so a gain that rank-reweighted "
-        "does not share comes from the lexical list. Use the answer table for the "
+        "does not share comes from the lexical list. The cross-encoder row "
+        "uses the rank-reweighted order as its candidate pool, so a gain that "
+        "appears only on that row comes from reranking, not from a different "
+        "first stage. Use the answer table for the "
         "score-aware weights: gold weight mass and source faithfulness move "
         "when the same reader spends more of its sentence budget on the head "
         "of the list. The reader itself is shared, including the abstention "
@@ -344,7 +351,7 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         "- The default reader is extractive. It cannot synthesize two passages into a sentence that was not already written. It abstains when a named token is missing or appears only in a negation. LLM generation is implemented and off unless `--llm-answers` is set.",
         "- Faithfulness is content-word coverage at a pre-specified threshold of 0.5, not a trained entailment model. A short sentence can look supported because its words happen to occur in another passage.",
         "- The heuristic judge applies the rubric's anchors to those lexical rates. It is reproducible and it is not a substitute for the LLM judge or for a human rater.",
-        "- The rank-decay constant 0.3, BM25 k1=1.5, BM25 b=0.75, and the RRF constant 60 are the constants in the app. None of them was tuned on this dataset.",
+        "- The rank-decay constant 0.3, BM25 k1=1.5, BM25 b=0.75, and the RRF constant 60 are the constants in the app. The cross-encoder pool is 30 and the model is cross-encoder/ms-marco-MiniLM-L-6-v2. None of these was tuned on this dataset.",
         "- No similarity cutoff was swept to maximize abstention. Doing that on the reported questions would leak the test set into the decision rule.",
         "",
         "## Reproduce",
@@ -564,4 +571,70 @@ def _hybrid_hurt_examples(results, lookup) -> list[str]:
             f"{_fmt(hybrid['source_support'])} with hybrid."
         )
         lines.append("")
+    return lines
+
+
+def _rerank_examples(results, lookup) -> list[str]:
+    gains = results["examples"].get("rerank_gains", [])
+    hurts = results["examples"].get("rerank_hurt", [])
+    lines = [
+        "### Cross-encoder against rank reweighting",
+        "",
+        f"Both lists start from the promoted dense ranking. The cross-encoder "
+        f"rescores the top {results['rerank_pool']} chunks with "
+        f"`{results['cross_encoder_model']}` and reorders that head.",
+        "",
+    ]
+    if not gains:
+        lines.append(
+            "On this run the cross-encoder did not place the first gold passage "
+            "above the rank-reweighted rank for any answerable question."
+        )
+        lines.append("")
+    else:
+        lines.append(
+            "These questions are ones the cross-encoder placed the first gold "
+            "passage above the rank-reweighted rank."
+        )
+        lines.append("")
+        for index in gains:
+            question = results["questions"][index]
+            previous = question["systems"]["rank_reweighted"]
+            cross = question["systems"]["cross_encoder"]
+            lines.append(f"#### {question['id']}: {_snippet(question['question'], 180)}")
+            lines.append("")
+            lines.append(f"Expected answer: {question['expected_answer']}")
+            lines.append("")
+            lines.append(
+                "First relevant rank: "
+                f"rank-reweighted {_rank_label(previous['first_relevant_rank'])}, "
+                f"cross-encoder {_rank_label(cross['first_relevant_rank'])}."
+            )
+            lines.append("")
+            lines.append("Rank-reweighted top 3:")
+            lines.extend(_hit_lines(question, "rank_reweighted", lookup))
+            lines.append("")
+            lines.append("Cross-encoder top 3:")
+            lines.extend(_hit_lines(question, "cross_encoder", lookup))
+            lines.append("")
+    if hurts:
+        lines.append(
+            "On this question the cross-encoder placed the first gold passage "
+            "lower, and source faithfulness fell."
+        )
+        lines.append("")
+        for index in hurts:
+            question = results["questions"][index]
+            previous = question["systems"]["rank_reweighted"]
+            cross = question["systems"]["cross_encoder"]
+            lines.append(f"#### {question['id']}: {_snippet(question['question'], 180)}")
+            lines.append("")
+            lines.append(
+                "First relevant rank: "
+                f"rank-reweighted {_rank_label(previous['first_relevant_rank'])}, "
+                f"cross-encoder {_rank_label(cross['first_relevant_rank'])}. "
+                f"Source faithfulness {_fmt(previous['source_support'])} with rank reweighting, "
+                f"{_fmt(cross['source_support'])} with the cross-encoder."
+            )
+            lines.append("")
     return lines

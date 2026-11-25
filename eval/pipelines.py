@@ -4,7 +4,9 @@ Original is TF-IDF cosine search with equal weights. Semantic-equal is the
 sentence-transformer index with equal weights and no promotion.
 Rank-reweighted promotes nearby sections of the top dense hit and applies
 score-aware rank decay. Hybrid is the app path: that promoted dense list,
-fused with BM25 by reciprocal rank fusion.
+fused with BM25 by reciprocal rank fusion. Cross-encoder reranking takes the
+top 30 of the rank-reweighted list and reorders them with a cross-encoder,
+so a difference from rank reweighting is the reranker.
 """
 
 from __future__ import annotations
@@ -38,6 +40,12 @@ SYSTEMS = (
         "id": "hybrid",
         "label": "Hybrid (dense + BM25, RRF)",
         "retriever": "hybrid",
+        "weighting": "rank",
+    },
+    {
+        "id": "cross_encoder",
+        "label": "Cross-encoder rerank",
+        "retriever": "cross_encoder",
         "weighting": "rank",
     },
 )

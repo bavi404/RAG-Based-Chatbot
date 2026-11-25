@@ -35,6 +35,7 @@ from eval.metrics import (
 )
 from eval.pipelines import SYSTEMS, HybridRetriever, SemanticRetriever, TfidfRetriever, to_chunks, weights_for
 from src.ranking import promote_same_paper
+from src.rerank import RERANK_POOL, CROSS_ENCODER_MODEL, rerank
 from eval.report import write_report
 
 KS = (1, 3, 5)
@@ -331,6 +332,22 @@ def select_examples(questions: list[dict], by_system: dict) -> dict:
             hybrid_hurt.append((current_key - previous_key, index))
     hybrid_hurt.sort(key=lambda item: (-item[0], questions[item[1]]["id"]))
 
+    rerank_gains = []
+    rerank_hurt = []
+    for index, question in enumerate(questions):
+        if question["category"] == "unanswerable":
+            continue
+        previous = row("rank_reweighted", index)["first_relevant_rank"]
+        current = row("cross_encoder", index)["first_relevant_rank"]
+        previous_key = previous if previous is not None else 999
+        current_key = current if current is not None else 999
+        if current_key < previous_key:
+            rerank_gains.append((previous_key - current_key, index))
+        elif current_key > previous_key and row("cross_encoder", index)["source_support"] < row("rank_reweighted", index)["source_support"]:
+            rerank_hurt.append((current_key - previous_key, index))
+    rerank_gains.sort(key=lambda item: (-item[0], questions[item[1]]["id"]))
+    rerank_hurt.sort(key=lambda item: (-item[0], questions[item[1]]["id"]))
+
     def take(indexes, limit):
         chosen = []
         seen = set()
@@ -351,6 +368,8 @@ def select_examples(questions: list[dict], by_system: dict) -> dict:
         "citation_failures": take(contrast + shared, 2),
         "rank_reweighting_hurt": take(rank_hurt, 1),
         "hybrid_hurt": take([index for _, index in hybrid_hurt], 1),
+        "rerank_gains": take([index for _, index in rerank_gains], 2),
+        "rerank_hurt": take([index for _, index in rerank_hurt], 1),
     }
 
 
@@ -367,13 +386,19 @@ def run(answer_mode: str, judge_mode: str) -> dict:
     print(f"Integrity check passed on {checked} queries.")
 
     semantic_rankings = [semantic.rank(question["question"]) for question in QUESTIONS]
+    promoted_rankings = [
+        promote_same_paper(ranking, k=ANSWER_K) for ranking in semantic_rankings
+    ]
+    print(f"Reranking the top {RERANK_POOL} candidates with {CROSS_ENCODER_MODEL}...")
     rankings = {
         "tfidf": [tfidf.rank(question["question"]) for question in QUESTIONS],
         "semantic": semantic_rankings,
-        "semantic_promoted": [
-            promote_same_paper(ranking, k=ANSWER_K) for ranking in semantic_rankings
-        ],
+        "semantic_promoted": promoted_rankings,
         "hybrid": [hybrid.rank(question["question"]) for question in QUESTIONS],
+        "cross_encoder": [
+            rerank(question["question"], ranking, pool=RERANK_POOL)
+            for question, ranking in zip(QUESTIONS, promoted_rankings)
+        ],
     }
     by_system = {}
     for system in SYSTEMS:
@@ -405,17 +430,21 @@ def run(answer_mode: str, judge_mode: str) -> dict:
     equal = weights_for("equal", ANSWER_K)
     rank_rows = [row["weights"] for row in by_system["rank_reweighted"]]
     hybrid_rows = [row["weights"] for row in by_system["hybrid"]]
+    cross_rows = [row["weights"] for row in by_system["cross_encoder"]]
     rank = np.mean(np.asarray(rank_rows, dtype=float), axis=0)
     hybrid_weights = np.mean(np.asarray(hybrid_rows, dtype=float), axis=0)
+    cross_weights = np.mean(np.asarray(cross_rows, dtype=float), axis=0)
     weight_preview = {
         "equal": [round(float(value), 4) for value in equal],
         "rank": [round(float(value), 4) for value in rank],
         "hybrid": [round(float(value), 4) for value in hybrid_weights],
+        "cross_encoder": [round(float(value), 4) for value in cross_weights],
     }
     sentence_allocation = {
         "equal": allocate_sentences(equal, ANSWER_K),
         "rank": allocate_sentences(rank, ANSWER_K),
         "hybrid": allocate_sentences(hybrid_weights, ANSWER_K),
+        "cross_encoder": allocate_sentences(cross_weights, ANSWER_K),
     }
     return {
         "date": date.today().isoformat(),
@@ -426,6 +455,8 @@ def run(answer_mode: str, judge_mode: str) -> dict:
         "n_passages": len(PASSAGES),
         "n_papers": len(PAPERS),
         "answer_k": ANSWER_K,
+        "rerank_pool": RERANK_POOL,
+        "cross_encoder_model": CROSS_ENCODER_MODEL,
         "integrity_checks": checked,
         "weights": weight_preview,
         "sentence_allocation": sentence_allocation,
@@ -477,18 +508,17 @@ def main() -> None:
     report_path = ROOT / "EVALUATION_REPORT.md"
     write_report(report_path, results, passages_by_id())
     by_id = {system["id"]: system for system in results["systems"]}
-    original = by_id["original"]["summary"]["answerable"]
     rank = by_id["rank_reweighted"]["summary"]["answerable"]
-    hybrid = by_id["hybrid"]["summary"]["answerable"]
+    cross = by_id["cross_encoder"]["summary"]["answerable"]
     print(f"Wrote {report_path}")
     print(
-        "Answerable Recall@5  original={orig:.3f}  rank-reweighted={rank:.3f}  hybrid={hyb:.3f}".format(
-            orig=original["recall@5"], rank=rank["recall@5"], hyb=hybrid["recall@5"]
+        "Answerable Recall@5  rank-reweighted={rank:.3f}  cross-encoder={cross:.3f}".format(
+            rank=rank["recall@5"], cross=cross["recall@5"]
         )
     )
     print(
-        "Answerable MRR@5     original={orig:.3f}  rank-reweighted={rank:.3f}  hybrid={hyb:.3f}".format(
-            orig=original["mrr@5"], rank=rank["mrr@5"], hyb=hybrid["mrr@5"]
+        "Answerable MRR@5     rank-reweighted={rank:.3f}  cross-encoder={cross:.3f}".format(
+            rank=rank["mrr@5"], cross=cross["mrr@5"]
         )
     )
 

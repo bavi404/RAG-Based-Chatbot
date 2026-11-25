@@ -8,6 +8,7 @@ import numpy as np
 
 from eval.answerer import allocate_sentences, extractive_answer
 from src.ranking import apply_rank_based_weighting, promote_same_paper
+from src.rerank import rerank_head
 from src.retrieval import BM25Index, fuse_rankings, reciprocal_rank_fusion, tokenize
 from eval.checks import (
     citation_report,
@@ -208,6 +209,16 @@ class MetricTests(unittest.TestCase):
         top_ids = [chunk["passage_id"] for chunk, _ in fused[:5]]
         self.assertEqual(top_ids[0], "a1")
         self.assertIn("a2", top_ids)
+
+    def test_cross_encoder_head_lifts_the_highest_score_and_keeps_the_tail(self):
+        ranked = [({"passage_id": str(index)}, 1.0 - index) for index in range(5)]
+        ordered = rerank_head(ranked, [0.1, -0.2, 2.5])
+        self.assertEqual(
+            [chunk["passage_id"] for chunk, _score in ordered],
+            ["2", "0", "1", "3", "4"],
+        )
+        self.assertEqual(ordered[3][1], ranked[3][1])
+        self.assertEqual(ordered[4][1], ranked[4][1])
 
     def test_heuristic_judge_penalizes_answering_unanswerable(self):
         judged = heuristic_judge(
