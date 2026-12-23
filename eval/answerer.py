@@ -13,68 +13,16 @@ higher-ranked chunks. It is not itself a language model.
 from __future__ import annotations
 
 import os
-import re
 
 import numpy as np
 
 from eval.checks import content_tokens, is_abstention, split_sentences
+from src.abstention import ABSTENTION, OVERLAP_FLOOR, refusal_reason
+from src.citations import classify_claim, render_claim
 
 SENTENCE_BUDGET = 5
 ANSWER_K = 5
-MIN_SENTENCE_OVERLAP = 0.08
-
-ABSTENTION = "This information is not available in the provided sections of the paper."
-
-_NEGATION = re.compile(r"\b(not|no|cannot|n't)\b", re.IGNORECASE)
-_YES_NO = re.compile(
-    r"^(do|does|did|is|are|was|were|can|could|has|have|had)\b",
-    re.IGNORECASE,
-)
-_WORD = re.compile(r"[A-Za-z0-9]+(?:\.[0-9]+)?")
-
-
-def question_constraints(query: str) -> list[str]:
-    """Proper nouns and number-like tokens, skipping the first word.
-
-    These are the tokens a grounded answer has to actually contain. Ordinary
-    lowercase wording is not a constraint, so a paraphrased question can still
-    be answered.
-    """
-    constraints = []
-    for index, word in enumerate(_WORD.findall(query)):
-        if index == 0 or len(word) < 2:
-            continue
-        if word[0].isupper() or any(character.isdigit() for character in word):
-            constraints.append(word.lower())
-    return list(dict.fromkeys(constraints))
-
-
-def _negated(sentence: str) -> bool:
-    return _NEGATION.search(sentence) is not None
-
-
-def constraints_supported(query: str, chunks: list[dict]) -> bool:
-    """True when every named constraint appears in a retrieved passage.
-
-    A what/how question ignores a constraint that shows up only inside a
-    negation ("does not report an English-to-Czech BLEU"). A yes/no question
-    can be answered by that negation. Single-character fragments such as the
-    "5" in "top-5" are not constraints.
-    """
-    constraints = question_constraints(query)
-    if not constraints:
-        return True
-    yes_no = _YES_NO.match(query.strip()) is not None
-    sentences = []
-    for chunk in chunks:
-        sentences.extend(split_sentences(chunk["text"]))
-    for constraint in constraints:
-        hits = [sentence for sentence in sentences if constraint in set(content_tokens(sentence))]
-        if not hits:
-            return False
-        if not yes_no and all(_negated(sentence) for sentence in hits):
-            return False
-    return True
+MIN_SENTENCE_OVERLAP = OVERLAP_FLOOR
 
 
 def allocate_sentences(weights, budget: int = SENTENCE_BUDGET) -> list[int]:
@@ -117,7 +65,7 @@ def select_sentences(text: str, query: str, count: int) -> list[str]:
 
 
 def extractive_answer(chunks: list[dict], weights, query: str, budget: int = SENTENCE_BUDGET) -> dict:
-    if not constraints_supported(query, chunks):
+    if refusal_reason(query, chunks):
         return {
             "answer": ABSTENTION,
             "sentences": [],
@@ -142,7 +90,7 @@ def extractive_answer(chunks: list[dict], weights, query: str, budget: int = SEN
                 "section": citation,
                 "passage_id": chunk["passage_id"],
             })
-        parts.append(f"According to the {section} section of {chunk['title']}: {' '.join(picked)}")
+            parts.append(render_claim(sentence, classify_claim(sentence, chunks)))
     if not parts:
         return {
             "answer": ABSTENTION,
@@ -150,16 +98,25 @@ def extractive_answer(chunks: list[dict], weights, query: str, budget: int = SEN
             "cited_sections": [],
             "abstained": True,
         }
+    answer = "\n\n".join(parts)
     return {
-        "answer": " ".join(parts),
+        "answer": answer,
         "sentences": sentences,
         "cited_sections": cited_sections,
-        "abstained": is_abstention(" ".join(parts)),
+        "abstained": is_abstention(answer),
     }
 
 
 def llm_answer(chunks: list[dict], weights, query: str, *, weighting: str, model: str = "gpt-4o-mini") -> dict:
     """Call the chat model with either equal-weight or rank-weighted instructions."""
+    if refusal_reason(query, chunks):
+        return {
+            "answer": ABSTENTION,
+            "sentences": [],
+            "cited_sections": [],
+            "abstained": True,
+        }
+
     import openai
 
     api_key = os.getenv("OPENAI_API_KEY")
@@ -186,9 +143,10 @@ def llm_answer(chunks: list[dict], weights, query: str, *, weighting: str, model
 You are an expert research assistant. Use ONLY the provided context to answer the question.
 
 {attention}
-- Cite the section name for each factual claim, in the form "According to the Results section".
-- If the context does not contain the answer, reply exactly: "{ABSTENTION}"
-- Do not use facts that are not in the context, even if you know them.
+- Write each factual claim as its own plain sentence. Do not add a citation list.
+- If the context does not state the answer, reply exactly: "{ABSTENTION}"
+- Do not fill gaps with outside knowledge, and do not state a fact the context only suggests.
+- If two passages give different numbers for the same setting, state both. If a number belongs to another model, dataset, or split, say so.
 
 CONTEXT:
 {chr(10).join(blocks)}
@@ -207,10 +165,16 @@ QUESTION:
     )
     text = (response.choices[0].message.content or "").strip()
     from eval.checks import cited_sections_from_text
+    from src.citations import any_claim_supported, attach_evidence
 
+    abstained = is_abstention(text) or not any_claim_supported(text, chunks)
+    if abstained:
+        text = ABSTENTION
+    else:
+        text = attach_evidence(text, chunks)
     return {
         "answer": text,
         "sentences": [{"text": text, "section": None, "passage_id": None}],
         "cited_sections": cited_sections_from_text(text),
-        "abstained": is_abstention(text),
+        "abstained": abstained,
     }

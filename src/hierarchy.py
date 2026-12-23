@@ -20,6 +20,32 @@ _SUBSECTION_LINE = re.compile(
     r"^(?P<num>(?:\d+\.)+\d+|[A-Z]\.\d+(?:\.\d+)*)\s+(?P<title>\S.{0,80})$"
 )
 _SENTENCE = re.compile(r"(?<=[.])\s+")
+_PAGE = re.compile(r"\[PAGE\s+(\d+)\]", re.IGNORECASE)
+
+
+def clean_page_markers(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """Drop `[PAGE n]` markers and record where each page starts in the cleaned text."""
+    parts: list[str] = []
+    marks: list[tuple[int, int]] = []
+    cursor = 0
+    last = 0
+    for match in _PAGE.finditer(text or ""):
+        parts.append(text[last:match.start()])
+        cursor += match.start() - last
+        marks.append((cursor, int(match.group(1))))
+        last = match.end()
+    parts.append((text or "")[last:])
+    return "".join(parts), marks
+
+
+def page_at(marks: list[tuple[int, int]], offset: int) -> int | None:
+    page = None
+    for start, number in marks:
+        if start <= offset:
+            page = number
+        else:
+            break
+    return page
 
 
 def split_sentences(text: str) -> list[str]:
@@ -90,15 +116,20 @@ def build_hierarchy(sections: list[dict], paper: dict | None = None, chunk_size:
     paper = paper or {}
     chunks = []
     for section in sections:
-        for subsection in split_subsections(section.get("name", "Header"), section.get("content", "")):
+        cleaned, marks = clean_page_markers(section.get("content", ""))
+        for subsection in split_subsections(section.get("name", "Header"), cleaned):
+            subsection_at = cleaned.find(subsection["text"][:80]) if subsection["text"] else -1
             pieces = [piece for piece in splitter.split_text(subsection["text"]) if piece.strip()]
             for piece in pieces:
+                local = subsection["text"].find(piece[:80])
+                offset = (subsection_at if subsection_at >= 0 else 0) + (local if local >= 0 else 0)
                 chunks.append({
                     "text": piece,
                     "context": surrounding_context(subsection["text"], piece),
                     "section": section.get("name", "Header"),
                     "subsection": subsection["name"],
                     "section_start": section.get("start_line", 0),
+                    "page": page_at(marks, offset),
                     "paper_id": paper.get("paper_id"),
                     "title": paper.get("title"),
                 })
@@ -163,6 +194,8 @@ def format_chunk_context(chunk: dict) -> str:
     subsection = chunk.get("subsection")
     if subsection and subsection != chunk.get("section"):
         lines.append(f"Subsection: {subsection}")
+    if chunk.get("page"):
+        lines.append(f"Page: {chunk['page']}")
     lines.append(f"Matched excerpt: {chunk.get('text', '')}")
     context = chunk.get("context") or ""
     if context.strip() and context.strip() != (chunk.get("text") or "").strip():

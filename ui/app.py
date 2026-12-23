@@ -11,7 +11,9 @@ from src.embedding_utils import (
     get_top_k_chunks,
     get_available_sections
 )
+from src.abstention import ABSTENTION
 from src.generator import generate_response
+from eval.checks import is_abstention
 
 # Page configuration
 st.set_page_config(
@@ -115,7 +117,8 @@ with st.sidebar:
     - **Hybrid retrieval**: Sentence embeddings plus BM25, fused with reciprocal rank fusion
     - **Section-aware retrieval**: Query specific paper sections
     - **Rank-based weighting**: Prioritize the fused top chunks
-    - **Factual accuracy**: GPT-4 with context-grounded responses
+    - **Abstention**: Refuses when the paper does not state the answer
+    - **Evidence labels**: Marks each claim as directly supported, an inference, conflicting, or missing
     """)
 
 # Main content area
@@ -174,7 +177,7 @@ if uploaded_file:
             )
             
             if not retrieved_chunks:
-                st.warning(f"⚠️ No relevant content found in section: {st.session_state.section_filter}")
+                st.warning(ABSTENTION)
             else:
                 # Generate response
                 answer = generate_response(
@@ -183,10 +186,12 @@ if uploaded_file:
                     query,
                     show_sources=st.session_state.show_sources
                 )
-                
-                # Display answer
-                st.markdown("### ✅ Answer")
-                st.markdown(answer)
+
+                if is_abstention(answer):
+                    st.warning(answer)
+                else:
+                    st.markdown("### ✅ Answer")
+                    st.markdown(answer)
                 
                 # Display retrieval details
                 with st.expander("🔎 Retrieved Chunks Details"):

@@ -7,6 +7,9 @@ import unittest
 import numpy as np
 
 from eval.answerer import allocate_sentences, extractive_answer
+from src.abstention import ABSTENTION, refusal_reason
+from src.citations import attach_evidence, format_claim
+from src.hierarchy import build_hierarchy
 from src.hierarchy import (
     chunks_from_passages,
     collapse_parents,
@@ -24,7 +27,7 @@ from eval.checks import (
     support_rate,
     unsupported_answer,
 )
-from eval.dataset import PASSAGES, QUESTIONS, validate
+from eval.dataset import PASSAGES, QUESTIONS, passages_by_id, validate
 from eval.judge import heuristic_judge, scale_unit, weighted_overall
 from eval.metrics import first_relevant_rank, mean, precision_at_k, recall_at_k, reciprocal_rank
 
@@ -125,12 +128,20 @@ class MetricTests(unittest.TestCase):
             "What BLEU score did the big Transformer reach on WMT 2014 English-to-Czech?",
         )
         self.assertTrue(refused["abstained"])
+        self.assertEqual(refused["answer"], ABSTENTION)
+        self.assertEqual(refusal_reason(
+            "What BLEU score did the big Transformer reach on WMT 2014 English-to-Czech?",
+            chunks,
+        ), "absent")
         answered = extractive_answer(
             chunks, [1.0],
             "What BLEU score did the big Transformer reach on WMT 2014 English-to-German?",
         )
         self.assertFalse(answered["abstained"])
         self.assertIn("28.4", answered["answer"])
+        self.assertIn("EVIDENCE", answered["answer"])
+        self.assertIn("Directly supported", answered["answer"])
+        self.assertIn("Results", answered["answer"])
         top5 = extractive_answer(
             [{
                 "text": "An ensemble reaches 3.57% top-5 error on the ImageNet test set.",
@@ -257,6 +268,168 @@ class MetricTests(unittest.TestCase):
         self.assertIn("Section: Results", rendered)
         self.assertIn("Matched excerpt:", rendered)
         self.assertIn("Surrounding context:", rendered)
+
+    def test_abstention_covers_absent_implied_external_and_irrelevant(self):
+        german = [{
+            "text": "On WMT 2014 English-to-German the big Transformer reaches 28.4 BLEU.",
+            "section": "Results",
+            "title": "Attention Is All You Need",
+            "passage_id": "p",
+        }]
+        self.assertEqual(
+            refusal_reason(
+                "What BLEU score did the big Transformer reach on WMT 2014 English-to-Czech?",
+                german,
+            ),
+            "absent",
+        )
+
+        imagenet = [{
+            "text": "We trained our model using the ImageNet-1K dataset.",
+            "section": "Methods",
+            "title": "Example",
+            "passage_id": "img",
+        }]
+        classes = "How many classes does ImageNet-1K contain?"
+        implied = extractive_answer(imagenet, [1.0], classes)
+        self.assertEqual(refusal_reason(classes, imagenet), "implied")
+        self.assertEqual(implied["answer"], ABSTENTION)
+        stated = extractive_answer(
+            imagenet, [1.0], "Which dataset did the researchers use for training?",
+        )
+        self.assertFalse(stated["abstained"])
+        self.assertIn("ImageNet-1K", stated["answer"])
+
+        hardware = [{
+            "text": "The model was trained for 3.5 days on 8 P100 GPUs.",
+            "section": "Methods",
+            "title": "Example",
+            "passage_id": "hw",
+        }]
+        cost = "What did training for 3.5 days on 8 P100 GPUs cost in dollars?"
+        self.assertEqual(refusal_reason(cost, hardware), "implied")
+        self.assertEqual(extractive_answer(hardware, [1.0], cost)["answer"], ABSTENTION)
+
+        france = "What is the capital of France?"
+        self.assertEqual(refusal_reason(france, german), "external")
+        self.assertEqual(extractive_answer(german, [1.0], france)["answer"], ABSTENTION)
+
+        schedule = (
+            "What training schedule, curriculum, warmup, decay, regularization, "
+            "initialization, augmentation, and momentum recipe produced the reported gains?"
+        )
+        stray = [{
+            "text": "The reported result is a residual-network error on ImageNet.",
+            "section": "Results",
+            "title": "Example",
+            "passage_id": "stray",
+        }]
+        self.assertEqual(refusal_reason(schedule, stray), "irrelevant")
+        self.assertTrue(extractive_answer(stray, [1.0], schedule)["abstained"])
+
+    def test_stated_benchmark_facts_are_not_refused(self):
+        lookup = passages_by_id()
+        refused = []
+        for question in QUESTIONS:
+            if question["category"] == "unanswerable":
+                continue
+            chunks = [lookup[passage_id] for passage_id in question["gold_passage_ids"]]
+            reason = refusal_reason(question["question"], chunks)
+            if reason in {"implied", "irrelevant", "external"}:
+                refused.append(question["id"])
+        self.assertEqual(refused, [])
+
+    def test_claim_evidence_names_the_passage_page_and_section(self):
+        chunk = {
+            "text": "We trained our model using the ImageNet-1K dataset.",
+            "context": "We trained our model using the ImageNet-1K dataset.",
+            "section": "Methods",
+            "subsection": "Dataset",
+            "page": 4,
+        }
+        rendered = format_claim(
+            "The researchers used the ImageNet dataset for model training.",
+            chunk["text"],
+            chunk,
+            "Supported",
+        )
+        self.assertIn("EVIDENCE", rendered)
+        self.assertIn("Supported", rendered)
+        self.assertIn("\"We trained our model using the ImageNet-1K dataset.\"", rendered)
+        self.assertIn("Methods → Dataset · Page 4", rendered)
+        attached = attach_evidence(
+            "The researchers used the ImageNet dataset for model training.",
+            [chunk],
+        )
+        self.assertIn("Directly supported", attached)
+        self.assertIn("Methods → Dataset · Page 4", attached)
+        missing = attach_evidence("The vaccine efficacy was 94 percent.", [chunk])
+        self.assertIn("Missing evidence", missing)
+
+    def test_claims_are_labeled_supported_inferred_conflicting_or_missing(self):
+        german = {
+            "text": "The big Transformer reaches 28.4 BLEU on English-to-German.",
+            "section": "Results",
+            "passage_id": "de",
+        }
+        french = {
+            "text": "The big Transformer reaches 41.8 BLEU on English-to-French.",
+            "section": "Results",
+            "passage_id": "fr",
+        }
+        supported = attach_evidence(
+            "The big Transformer reaches 28.4 BLEU on English-to-German.",
+            [german, french],
+        )
+        self.assertIn("Directly supported", supported)
+        self.assertNotIn("Conflicting evidence", supported)
+
+        clash = {
+            "text": "The big Transformer reaches 27.1 BLEU on English-to-German.",
+            "section": "Discussion",
+            "passage_id": "clash",
+        }
+        conflicting = attach_evidence(
+            "The big Transformer reaches 28.4 BLEU on English-to-German.",
+            [german, clash],
+        )
+        self.assertIn("Conflicting evidence", conflicting)
+        self.assertIn("28.4", conflicting)
+        self.assertIn("27.1", conflicting)
+
+        single = {
+            "text": "A single ResNet-152 model has 4.49% top-5 error on the ImageNet validation set.",
+            "section": "Results",
+            "passage_id": "single",
+        }
+        ensemble = {
+            "text": "An ensemble of six residual networks reaches 3.57% top-5 error on the ImageNet test set.",
+            "section": "Results",
+            "passage_id": "ensemble",
+        }
+        inferred = attach_evidence(
+            "The ensemble has a lower top-5 error than the single model.",
+            [single, ensemble],
+        )
+        self.assertIn("Inference", inferred)
+        self.assertIn("4.49", inferred)
+        self.assertIn("3.57", inferred)
+
+        missing = attach_evidence("The vaccine efficacy was 94 percent.", [german])
+        self.assertIn("Missing evidence", missing)
+
+    def test_pdf_page_marker_is_stored_on_the_chunk(self):
+        sections = [{
+            "name": "Methods",
+            "start_line": 0,
+            "content": "[PAGE 4]\n3.1 Dataset\nWe trained our model using the ImageNet-1K dataset.",
+        }]
+        chunks = build_hierarchy(sections)
+        dataset = [chunk for chunk in chunks if "ImageNet-1K" in chunk["text"]]
+        self.assertTrue(dataset)
+        self.assertEqual(dataset[0]["page"], 4)
+        self.assertEqual(dataset[0]["subsection"], "3.1 Dataset")
+        self.assertNotIn("[PAGE", dataset[0]["text"])
 
     def test_cross_encoder_head_lifts_the_highest_score_and_keeps_the_tail(self):
         ranked = [({"passage_id": str(index)}, 1.0 - index) for index in range(5)]

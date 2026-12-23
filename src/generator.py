@@ -1,6 +1,9 @@
 import openai
 import os
 
+from eval.checks import is_abstention
+from src.abstention import ABSTENTION, refusal_reason
+from src.citations import any_claim_supported, attach_evidence
 from src.hierarchy import format_chunk_context
 
 openai.api_key = os.getenv("OPENAI_API_KEY")
@@ -16,10 +19,12 @@ def generate_response(retrieved_chunks, weights, query, show_sources=True):
         show_sources: Whether to include source sections in response
     """
     
+    if refusal_reason(query, retrieved_chunks):
+        return ABSTENTION
+
     # Build weighted context with section information
     context_parts = []
-    section_info = []
-    
+
     for i, (chunk, weight) in enumerate(zip(retrieved_chunks, weights)):
         # Higher weight = more important, so we emphasize it
         importance = "PRIMARY" if i == 0 else "SECONDARY" if i < 3 else "SUPPORTING"
@@ -29,15 +34,6 @@ def generate_response(retrieved_chunks, weights, query, show_sources=True):
             f"{format_chunk_context(chunk)}\n"
         )
 
-        section_label = chunk['section']
-        if chunk.get('subsection') and chunk['subsection'] != chunk['section']:
-            section_label = f"{chunk['section']} / {chunk['subsection']}"
-        section_info.append({
-            'section': section_label,
-            'relevance': weight,
-            'rank': i + 1
-        })
-
     context = "\n".join(context_parts)
 
     prompt = f"""
@@ -45,12 +41,15 @@ You are an expert research assistant analyzing a scientific paper. Use ONLY the 
 
 IMPORTANT INSTRUCTIONS:
 - Pay MORE attention to PRIMARY context (highest relevance) than SECONDARY or SUPPORTING context
-- Cite the section, and the subsection when one is given (e.g., "According to the Methods section...")
-- The matched excerpt is the retrieved chunk. Use the surrounding context when the excerpt alone is incomplete. Do not treat surrounding context from a different section as part of this excerpt.
+- Write each factual claim as its own plain sentence. Do not add a citation or a source list. Evidence is attached after you answer.
+- The matched excerpt is the retrieved chunk. Use the surrounding context when the excerpt alone is incomplete.
 - Synthesize information across sections when relevant
-- If the answer requires information from multiple sections, integrate them coherently
 - Provide specific, factual answers based on the paper's content
-- If the context doesn't contain enough information, state: "This information is not available in the provided sections of the paper."
+- If the context does not state the answer, reply exactly: "{ABSTENTION}"
+- Do not use outside knowledge. Do not state a number, name, or cause that the context never writes down.
+- If two passages give different numbers for the same model, dataset, and split, state both numbers and do not choose one.
+- If a number belongs to a different model, dataset, or split, say which setting it belongs to.
+- Do not present a comparison as a stated result unless the context states that comparison.
 
 CONTEXT FROM SCIENTIFIC PAPER:
 {context}
@@ -58,7 +57,7 @@ CONTEXT FROM SCIENTIFIC PAPER:
 QUESTION:
 {query}
 
-Provide a clear, well-structured answer with proper citations to paper sections.
+Provide the answer as plain sentences.
 """
 
     response = openai.chat.completions.create(
@@ -71,16 +70,9 @@ Provide a clear, well-structured answer with proper citations to paper sections.
         max_tokens=800
     )
 
-    answer = response.choices[0].message.content
-    
-    # Optionally append source information
+    answer = response.choices[0].message.content or ""
+    if is_abstention(answer) or not any_claim_supported(answer, retrieved_chunks):
+        return ABSTENTION
     if show_sources:
-        sources = "\n\n---\n**Sources Used:**\n"
-        seen_sections = set()
-        for info in section_info[:3]:  # Show top 3 sources
-            if info['section'] not in seen_sections:
-                sources += f"- {info['section']} (Relevance: {info['relevance']:.1%})\n"
-                seen_sections.add(info['section'])
-        answer += sources
-    
+        answer = attach_evidence(answer, retrieved_chunks)
     return answer

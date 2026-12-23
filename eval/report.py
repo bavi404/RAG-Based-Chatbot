@@ -96,7 +96,7 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
     reader = (
         "gpt-4o-mini, with the rank-weighted prompt or the equal-weight prompt"
         if answer_mode == "llm"
-        else "a deterministic extractive reader that keeps query-overlapping sentences, abstains when a named entity or number is missing or only appears in a negation, and spends a 5-sentence budget in proportion to chunk weight"
+        else "a deterministic extractive reader that keeps query-overlapping sentences, abstains when the paper does not state the answer, and spends a 5-sentence budget in proportion to chunk weight"
     )
     judge = (
         "gpt-4o-mini, temperature 0, using the rubric below"
@@ -360,7 +360,7 @@ def write_report(path: Path, results: dict, lookup: dict) -> None:
         "## Limitations",
         "",
         "- Passages are condensed summaries written for this benchmark. They are grounded in the cited papers, and the gold labels are defined against the summaries. This is not a full-PDF benchmark and it does not score the PDF section detector.",
-        "- The default reader is extractive. It cannot synthesize two passages into a sentence that was not already written. It abstains when a named token is missing or appears only in a negation. LLM generation is implemented and off unless `--llm-answers` is set.",
+        "- The default reader is extractive. It cannot synthesize two passages into a sentence that was not already written. It abstains, with the sentence \"The paper does not provide sufficient information to answer this question.\", when a named fact is missing, the retrieved passages are irrelevant, the question needs outside knowledge, or a quantity is only implied. LLM generation is implemented and off unless `--llm-answers` is set.",
         "- Faithfulness is content-word coverage at a pre-specified threshold of 0.5, not a trained entailment model. A short sentence can look supported because its words happen to occur in another passage.",
         "- The heuristic judge applies the rubric's anchors to those lexical rates. It is reproducible and it is not a substitute for the LLM judge or for a human rater.",
         "- The rank-decay constant 0.3, BM25 k1=1.5, BM25 b=0.75, and the RRF constant 60 are the constants in the app. The cross-encoder pool is 30 and the model is cross-encoder/ms-marco-MiniLM-L-6-v2. Hierarchical context is capped at 1500 characters, and benchmark subsections are pairs of sentences because those passages have no headings. None of these was tuned on this dataset.",

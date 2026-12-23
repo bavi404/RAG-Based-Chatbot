@@ -32,6 +32,7 @@ STOPWORDS = {
 }
 
 ABSTENTION_MARKERS = (
+    "does not provide sufficient information",
     "not available in the provided sections",
     "not enough information",
     "cannot be answered from the provided",
